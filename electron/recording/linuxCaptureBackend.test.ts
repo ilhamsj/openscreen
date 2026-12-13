@@ -104,11 +104,16 @@ describe("X11 source resolution", () => {
 			height: 1080,
 		});
 	});
-	it("rejects stale, missing and malformed sources instead of recording something else", () => {
+	it("resolves mismatched multi-monitor IDs through the selected RandR monitor atom", () => {
+		expect(resolveX11CaptureSource({ id: "screen:383:0", display_id: "2" }, displays)).toEqual({
+			kind: "monitor",
+			monitorId: 383,
+		});
+	});
+	it("rejects missing and malformed sources instead of recording something else", () => {
 		expect(() => resolveX11CaptureSource(null, displays)).toThrow();
-		expect(() =>
-			resolveX11CaptureSource({ id: "screen:3:0", display_id: "3" }, displays),
-		).toThrow();
+		expect(() => resolveX11CaptureSource({ id: "screen:bad:0" }, displays)).toThrow();
+		expect(() => resolveX11CaptureSource({ id: "screen:0:0" }, displays)).toThrow();
 		expect(() => resolveX11CaptureSource({ id: "window:4294967296:0" }, displays)).toThrow();
 		expect(() => resolveX11CaptureSource({ id: "window:invalid:0" }, displays)).toThrow();
 	});

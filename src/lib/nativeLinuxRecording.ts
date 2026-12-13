@@ -47,6 +47,7 @@ export type NativeLinuxRecordingRequest = {
 /** Physical X11 pixels, or an XID. Never used to bypass a Wayland portal. */
 export type NativeLinuxCaptureSource =
 	| { kind: "display"; x: number; y: number; width: number; height: number }
+	| { kind: "monitor"; monitorId: number }
 	| { kind: "window"; windowId: number };
 
 /** The slice of `window.electronAPI` the check below needs. */

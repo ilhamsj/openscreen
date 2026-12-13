@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 use serde::Deserialize;
 use x11rb::connection::Connection;
 use x11rb::protocol::composite::{ConnectionExt as _, Redirect};
+use x11rb::protocol::randr::{ConnectionExt as RandrConnectionExt, MonitorInfo};
 use x11rb::protocol::shm::ConnectionExt as _;
 use x11rb::protocol::xfixes::{ConnectionExt as _, GetCursorImageReply};
 use x11rb::protocol::xinput::{ConnectionExt as _, Device, EventMask, XIEventMask};
@@ -35,6 +36,9 @@ pub enum Source {
         y: i32,
         width: u32,
         height: u32,
+    },
+    Monitor {
+        monitor_id: u32,
     },
     Window {
         window_id: u32,
@@ -133,6 +137,14 @@ impl Desktop {
         let root = screen.root;
         let root_size = (screen.width_in_pixels, screen.height_in_pixels);
         let source = match source {
+            Some(Source::Monitor { monitor_id }) => {
+                let monitors = connection
+                    .randr_get_monitors(root, true)
+                    .map_err(|error| format!("Could not query X11 monitors: {error}"))?
+                    .reply()
+                    .map_err(|error| format!("Could not query X11 monitors: {error}"))?;
+                resolve_monitor_source(monitor_id, &monitors.monitors)?
+            }
             Some(source) => source,
             None if !recording => Source::Display {
                 x: 0,
@@ -193,6 +205,9 @@ impl Desktop {
                     && redirect(&connection, *window_id, geometry.depth);
                 (geometry.width, geometry.height)
             }
+            Source::Monitor { .. } => {
+                return Err("The selected X11 display could not be resolved.".into());
+            }
         };
         // The existing encoder consumes packed BGRX. Refuse unusual visuals
         // explicitly rather than silently interpreting their pixels as BGRX.
@@ -229,6 +244,7 @@ impl Desktop {
     fn kind(&self) -> String {
         match self.source {
             Source::Display { .. } => "monitor",
+            Source::Monitor { .. } => "monitor",
             Source::Window { .. } => "window",
         }
         .into()
@@ -237,6 +253,7 @@ impl Desktop {
     fn origin(&self) -> Result<(i32, i32), String> {
         match self.source {
             Source::Display { x, y, .. } => Ok((x, y)),
+            Source::Monitor { .. } => Err("The selected X11 display could not be resolved.".into()),
             Source::Window { window_id } => {
                 let attributes = self
                     .connection
@@ -279,6 +296,9 @@ impl Desktop {
         let mut pixels = vec![0; stride * usize::from(self.height)];
         let mut pixmap = None;
         let region = match self.source {
+            Source::Monitor { .. } => {
+                return Err("The selected X11 display could not be resolved.".into());
+            }
             Source::Window { window_id } if self.composite => {
                 // Named per frame: a window that is unmapped or resized gets
                 // a new pixmap, and the old name would keep stale contents.
@@ -411,6 +431,22 @@ fn clip(origin: (i32, i32), size: (u16, u16), root: (u16, u16)) -> Option<(i16, 
             (right - left) as u16,
             (bottom - top) as u16,
         )
+    })
+}
+
+fn resolve_monitor_source(monitor_id: u32, monitors: &[MonitorInfo]) -> Result<Source, String> {
+    let mut matching = monitors.iter().filter(|monitor| monitor.name == monitor_id);
+    let monitor = matching
+        .next()
+        .ok_or_else(|| "The selected X11 display is no longer available.".to_owned())?;
+    if matching.next().is_some() {
+        return Err("The selected X11 display is ambiguous.".into());
+    }
+    Ok(Source::Display {
+        x: i32::from(monitor.x),
+        y: i32::from(monitor.y),
+        width: u32::from(monitor.width),
+        height: u32::from(monitor.height),
     })
 }
 
@@ -717,6 +753,38 @@ mod tests {
         assert!(validate_display(1920, 0, 1921, 1080, (3840, 1080)).is_err());
         assert!(validate_display(-1, 0, 1920, 1080, (3840, 1080)).is_err());
         assert!(validate_display(0, 0, u32::MAX, 1080, (3840, 1080)).is_err());
+    }
+
+    #[test]
+    fn resolves_only_the_selected_randr_monitor() {
+        let monitors = [
+            MonitorInfo {
+                name: 7,
+                x: 0,
+                y: 0,
+                width: 1920,
+                height: 1080,
+                ..Default::default()
+            },
+            MonitorInfo {
+                name: 383,
+                x: 1920,
+                y: 0,
+                width: 2560,
+                height: 1440,
+                ..Default::default()
+            },
+        ];
+        assert!(matches!(
+            resolve_monitor_source(383, &monitors),
+            Ok(Source::Display {
+                x: 1920,
+                y: 0,
+                width: 2560,
+                height: 1440
+            })
+        ));
+        assert!(resolve_monitor_source(3, &monitors).is_err());
     }
 
     #[test]
